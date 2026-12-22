@@ -18,6 +18,7 @@ export interface QuotaPolicy {
     handoffPercent: number;
     reviewPercent: number;
     resumePercent: number;
+    weeklyThresholdScale?: number;
 }
 export declare const defaultQuotaPolicy: QuotaPolicy;
 export declare function quotaPolicy(value: unknown): QuotaPolicy;

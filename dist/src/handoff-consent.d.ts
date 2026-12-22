@@ -13,11 +13,14 @@ export interface HandoffConsentRecord {
     phase: 'waiting' | 'approved' | 'declined' | 'unavailable' | 'interrupted';
     reason: string;
     confirmationVersion?: 2;
+    provider?: 'harness' | 'antigravity';
+    geminiAvailable?: boolean;
+    lockedProvider?: 'harness' | 'antigravity';
     displayedAt?: number;
     visibleMs?: number;
     transport?: 'windows-desktop';
 }
-export type HandoffAnswer = 'handoff' | 'decline' | 'timeout' | 'cancelled' | 'unavailable';
+export type HandoffAnswer = 'handoff' | 'gemini' | 'decline' | 'timeout' | 'cancelled' | 'unavailable';
 export type HandoffPromptResult = HandoffAnswer | {
     answer: HandoffAnswer;
     displayedAt: number;
@@ -32,22 +35,33 @@ export declare class HandoffConsent {
     constructor(store: ToolStore, quota: () => QuotaDecision, now?: () => number);
     private key;
     current(taskId: string, conversationId: string): HandoffConsentRecord | null;
-    status(taskId: string, conversationId: string): {
+    status(taskId: string, conversationId: string, reconsider?: boolean): {
         required: boolean;
+        approved: boolean;
         allowed: boolean;
+        continueGpt: boolean;
         record: HandoffConsentRecord | null;
+        quotaState: "unknown" | "ready" | "stale" | "blocked";
+        reserveBypassed: boolean;
         nextAction: string;
     };
     assertAllowed(taskId: string, conversationId: string): void;
+    assertDispatchAllowed(taskId: string, conversationId: string): void;
     confirm(task: {
         taskId: string;
         conversationId: string;
         title: string;
         reconsider?: boolean;
+        geminiAvailable?: boolean;
+        lockedProvider?: 'harness' | 'antigravity';
     }, prompt?: HandoffPrompt, signal?: AbortSignal): Promise<{
         required: boolean;
+        approved: boolean;
         allowed: boolean;
+        continueGpt: boolean;
         record: HandoffConsentRecord | null;
+        quotaState: "unknown" | "ready" | "stale" | "blocked";
+        reserveBypassed: boolean;
         nextAction: string;
     }>;
 }

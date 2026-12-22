@@ -7,7 +7,6 @@ import { digest } from './packet.js';
 import { HarnessWorker } from './harness-worker.js';
 import { TaskTools } from './task-tools.js';
 import type { WorkerOptions } from './harness-worker.js';
-import { assessQuota } from './quota.js';
 
 export async function runJob(configFile: string, commandId: string, token: string, workerOptions: WorkerOptions = {}): Promise<void> {
   id(commandId); id(token); const tools = new TaskTools(configFile);
@@ -17,7 +16,9 @@ export async function runJob(configFile: string, commandId: string, token: strin
       requireCondition(previous.phase === 'reserved' && previous.configSha256 === digest(tools.config), 'JOB_NOT_RESERVED', '执行意图已处理或配置已变化，不重发。');
       acquired = true; return { ...previous, phase: 'running', pid: process.pid, updatedAt: Date.now() };
     });
-    requireCondition(assessQuota(tools.store.quota(), tools.config.quotaPolicy).allowHandoff, 'QUOTA_NOT_READY', '后台启动时额度已过期或不足，未发送模型任务。');
+    const command = tools.ledger.getCommand(commandId);
+    const packet = tools.ledger.getPacket(command.taskId).packet;
+    tools.assertHandoffDispatchAllowed(command.taskId, packet.conversationId);
     worker = new HarnessWorker(tools.ledger, tools.files, JSON.parse(readFileSync(tools.config.endpointFile, 'utf8')), workerOptions);
     const result = await worker.dispatch(commandId, job.plan ?? undefined);
     tools.store.update(commandId, token, previous => ({ ...previous, phase: result.command.status === 'unknown' ? 'unknown' : 'settled', updatedAt: Date.now() }));

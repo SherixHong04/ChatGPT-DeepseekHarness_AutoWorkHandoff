@@ -8,12 +8,20 @@ import { ToolStore } from './tool-store.js';
 export interface ManagedAttempt {
     commandId: string;
     plan: ExecutionPlan;
-    phase: 'preparing' | 'sending' | 'accepted' | 'unknown' | 'collected';
+    phase: 'preparing' | 'preparation_failed' | 'sending' | 'accepted' | 'unknown' | 'collected';
     request: RunRequest | null;
     acceptedAt: number | null;
     sequence: number | null;
     snapshotId: string | null;
     resultId: string | null;
+    preparationFailure?: {
+        at: number;
+        message: string;
+    };
+    collection?: {
+        outputs: string[];
+        deletions: string[];
+    };
 }
 export type ManagedPort = (policy: ChatPolicy, input: RunRequest) => Promise<RunState>;
 /** Resident desktop execution: no SDK session, background model or execution timeout. */
@@ -45,10 +53,25 @@ export declare class ManagedWorker {
     }>;
     inspect(commandId: string): Promise<{
         attempt: ManagedAttempt;
+        run: null;
+        waiting: boolean;
+        preparation: {
+            phase: "unknown" | "preparing" | "sending" | "accepted" | "preparation_failed" | "collected";
+            requestPrepared: boolean;
+            executionStarted: boolean;
+            redispatchAllowed: boolean;
+            reason: string;
+        };
+    } | {
+        attempt: ManagedAttempt;
         run: RunState;
         waiting: boolean;
+        preparation?: never;
     }>;
-    collect(commandId: string): Promise<{
+    collect(commandId: string, selection?: {
+        outputs?: string[];
+        deletions?: string[];
+    }): Promise<{
         command: Command;
         snapshot: import("./files.js").Snapshot;
         run: RunState;

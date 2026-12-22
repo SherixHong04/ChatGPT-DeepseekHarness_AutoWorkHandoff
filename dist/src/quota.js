@@ -1,15 +1,18 @@
 import { positive, record, requireCondition } from './contracts.js';
 export const defaultQuotaPolicy = {
-    staleAfterMs: 300_000, workPercent: 5, handoffPercent: 5, reviewPercent: 10, resumePercent: 40,
+    staleAfterMs: 300_000, workPercent: 5, handoffPercent: 5, reviewPercent: 10, resumePercent: 40, weeklyThresholdScale: 0.25,
 };
 export function quotaPolicy(value) {
-    const row = record(value, ['staleAfterMs', 'workPercent', 'handoffPercent', 'reviewPercent', 'resumePercent'], '额度策略');
+    const row = record(value, ['staleAfterMs', 'workPercent', 'handoffPercent', 'reviewPercent', 'resumePercent', 'weeklyThresholdScale'], '额度策略');
+    const weeklyThresholdScale = row.weeklyThresholdScale === undefined ? 0.25 : row.weeklyThresholdScale;
+    requireCondition(typeof weeklyThresholdScale === 'number' && Number.isFinite(weeklyThresholdScale)
+        && weeklyThresholdScale > 0 && weeklyThresholdScale <= 1, 'INVALID_QUOTA_POLICY', '周额度阈值比例须大于0且不超过1。');
     for (const key of ['workPercent', 'handoffPercent', 'reviewPercent', 'resumePercent'])
         requireCondition(typeof row[key] === 'number' && Number.isFinite(row[key]) && Number(row[key]) > 0 && Number(row[key]) <= 100, 'INVALID_QUOTA_POLICY', '预留额度必须大于0且不超过100%。');
     requireCondition(Number.isSafeInteger(row.staleAfterMs) && Number(row.staleAfterMs) >= 1000 && Number(row.staleAfterMs) <= 300_000, 'INVALID_QUOTA_POLICY', '额度观测有效期应在1秒至5分钟之间。');
     const result = row;
     requireCondition(result.workPercent + result.handoffPercent + result.reviewPercent <= result.resumePercent, 'INVALID_QUOTA_POLICY', '恢复阈值必须覆盖工作、交接及验收预留。');
-    return { ...result };
+    return { ...result, weeklyThresholdScale };
 }
 function window(value) {
     if (value === null || value === undefined || typeof value !== 'object')
@@ -54,9 +57,11 @@ export function assessQuota(observation, policy = defaultQuotaPolicy, now = Date
     if (observation.observedAt > now + 5000 || now - observation.observedAt > policy.staleAfterMs || windows.some(w => now >= w.resetsAt))
         return no('stale', '额度已过期或经过重置时间，需重新查询，不推定已恢复。');
     const remaining = { short: 100 - observation.short.usedPercent, long: 100 - observation.long.usedPercent };
-    const min = Math.min(remaining.short, remaining.long);
+    const reserves = windows.map(w => ({ ...w, available: (100 - w.usedPercent)
+            / (w.windowDurationMins === 10080 ? policy.weeklyThresholdScale ?? 0.25 : 1) }));
+    const min = Math.min(...reserves.map(w => w.available));
     // Wake at the latest reset among the windows that block resuming. Re-query then; never manufacture 100%.
-    const blocked = windows.filter(w => 100 - w.usedPercent < policy.resumePercent);
+    const blocked = reserves.filter(w => w.available < policy.resumePercent);
     const recheckAt = blocked.length ? Math.max(...blocked.map(w => w.resetsAt)) : now + policy.staleAfterMs;
     if (!observation.ordinaryUsageAllowed || observation.spendControlReached)
         return { ...no('blocked', '原生账户当前不允许继续，保留任务，等待重新核实。', recheckAt), remaining };

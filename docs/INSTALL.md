@@ -14,6 +14,8 @@ node scripts/setup.mjs install
 node scripts/setup.mjs install --apply
 ```
 
+如需在转交时自动启动Windows桌面版Harness，首次配置时可加 `--harness-desktop "D:/Apps/Harness/DeepSeek Harness.exe"`。已有安装可在本机 `tools.local.json` 添加 `harnessDesktopExecutable`，填入同一个桌面程序的绝对路径，然后重启GPT加载配置。已获准的任务在创建接收对话或首次派发前等待插件就绪，最多30秒。启动失败或发现未核对的旧请求时会保留原任务并报告原因。此功能沿用Harness现有登录、插件与权限设置。
+
 init只在新的.local/runtime中生成独立配置，不读取其他人的账本。默认跨项目/跨对话监测，任务文件由当前对话自动定位并逐任务登记，无工程任务自动保存交接摘要。--project只用于兼容原有明确根目录，可省略；不需要每个项目再安装或修改配置。可用--state选择新的运行目录。运行目录已有内容则拒绝覆盖。install默认预览，--apply只登记本项目MCP、四条钩子和一个Skill，不写信任记录或改变模型/安全设置。已有同名设置时保留并要求核对，不能盲目覆盖。
 
 默认配置/队列在程序内.local/runtime；执行副本自动放到程序旁边的“程序目录名-Data/work”，避免交接本工具源码时包含自己的副本。自定义--state时副本放在该独立运行目录内。运行数据及旧数据目录都不会由卸载脚本递归清除。
@@ -30,7 +32,7 @@ init只在新的.local/runtime中生成独立配置，不读取其他人的账�
 
 ## 3. 审核和加载原生钩子
 
-首次安装在宿主钩子审核界面（当前CLI可用codex → /hooks）正常审核四条规则，再按宿主要求重载。安装脚本不代写审核结果。已审核且定义未变的钩子无需本程序重复提交审核。源码/配置写入不等于当前实例加载；原对话handoff_capabilities应确认与package.json一致的版本（本版0.3.0-beta.3）、scope=all-conversations及taskContext.configured=true，scheduler应为local-wall-clock-wake-preview。之后新增项目或对话不需要重新安装、审核或改目录名单。
+首次安装在宿主钩子审核界面正常审核四条规则，再按宿主要求重载。已审核且定义未变的钩子沿用已有审核。原对话handoff_capabilities应确认版本为0.4.0-beta.8、scope=all-conversations、taskContext.configured=true及scheduler=local-wall-clock-wake-preview。升级步骤见[本版更新说明](RELEASE-0.4.0-beta.8.md)。之后新增项目或对话可按任务自动登记。
 
 需要手动安装时：init生成mcp.staged.toml和hooks.staged.json，可审阅后只合并这些项目设置；Skill源在skills/work-handoff-loop。不要替换整个用户配置。
 

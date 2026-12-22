@@ -4,7 +4,8 @@ import { HandoffError, canonical, id, record, requireCondition, text } from './c
 import { digest, pathKey, resourcePath, checkedRoot, resources, verifyResources } from './packet.js';
 import { atomicChatJson, readChatJson, validateChatBinding } from './harness-chats.js';
 import { HarnessChatManager } from './harness-chat-plugin.js';
-const PROTOCOL = 'work-handoff-managed-session-v1';
+export const RUN_PROTOCOL = 'work-handoff-managed-session-v1';
+const PROTOCOL = RUN_PROTOCOL;
 function request(value, policy) {
     const row = record(value, ['kind', 'binding', 'commandId', 'directory', 'prompt', 'inputs'], '同聊天执行请求');
     requireCondition(row.kind === 'start' || row.kind === 'inspect', 'INVALID_RUN_OPERATION', '只允许启动已登记指令或查询。');

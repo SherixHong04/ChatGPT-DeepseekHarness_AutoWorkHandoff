@@ -9,6 +9,7 @@ import type { ChatBinding } from './harness-chats.js';
 import type { QuotaCheck } from './quota-hooks.js';
 import type { ManagedAttempt } from './managed-worker.js';
 import type { HandoffConsentRecord } from './handoff-consent.js';
+import type { WorkerAssignment } from './worker-routing.js';
 
 export interface Job {
   commandId: string; token: string; configSha256: string; plan: ExecutionPlan | null; phase: 'reserved' | 'running' | 'settled' | 'unknown';
@@ -34,7 +35,7 @@ export class ToolStore {
     } catch (error) { this.db.close(); throw error; }
   }
   close(): void { this.db.close(); }
-  get<T>(kind: 'job' | 'quota' | 'review' | 'chat' | 'quota-hook' | 'quota-ticket' | 'managed' | 'task-context' | 'handoff-consent' | 'consent-recovery', name: string): T | null {
+  get<T>(kind: 'job' | 'quota' | 'review' | 'chat' | 'quota-hook' | 'quota-ticket' | 'managed' | 'task-context' | 'handoff-consent' | 'consent-recovery' | 'worker', name: string): T | null {
     const row = this.db.prepare('SELECT signature,payload FROM records WHERE kind=? AND name=?').get(kind, name);
     if (!row) return null;
     const data: unknown = JSON.parse(String(row.payload));
@@ -45,6 +46,13 @@ export class ToolStore {
       .run(kind, name, digest(value), canonical(value));
   }
   quota(): QuotaObservation | null { return this.get<QuotaObservation>('quota', 'codex'); }
+  pinWorker(value: WorkerAssignment): WorkerAssignment {
+    this.db.prepare('INSERT OR IGNORE INTO records VALUES(?,?,?,?)').run('worker', value.taskId, digest(value), canonical(value));
+    const actual = this.get<WorkerAssignment>('worker', value.taskId)!;
+    requireCondition(actual.conversationId === value.conversationId && actual.provider === value.provider,
+      'WORKER_ALREADY_BOUND', '任务已绑定原接手端，不能因默认设置变化而改绑。');
+    return actual;
+  }
   noteConsentRecovery(at: number): void {
     const previous = this.get<{ at: number }>('consent-recovery', 'codex');
     if (!previous || previous.at < at) this.save('consent-recovery', 'codex', { at });

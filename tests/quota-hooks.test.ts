@@ -52,6 +52,15 @@ test('native PostToolUse records actual-shaped dual windows and strips account a
   assert.match(output.hookSpecificOutput.additionalContext, /"allowWork":false/);
   assert.match(output.hookSpecificOutput.additionalContext, /"handoffRequired":true/);
   assert.match(output.hookSpecificOutput.additionalContext, /handoff-unfinished-authorized-work/);
+  assert.match(output.hookSpecificOutput.additionalContext, /continueGpt=true时继续当前GPT工作/);
+});
+
+test('a first observation below the reserve floor still requests confirmation rather than silent waiting',t=>{
+  const f=setup(t);f.event();const raw=f.usage();raw.rateLimitsByLimitId.codex.primary.usedPercent=96;
+  const reply=f.bridge.record({conversationId:'chat-a',usage:raw,toolName:'mcp__codex_app__get_usage_limits',toolUseId:'fixture-low-call'},true) as any;
+  assert.match(reply.hookSpecificOutput.additionalContext,/"allowHandoff":false/);
+  assert.match(reply.hookSpecificOutput.additionalContext,/"handoffRequired":true/);
+  assert.match(reply.hookSpecificOutput.additionalContext,/ask-before-handoff-unfinished-authorized-work/);
 });
 
 test('foreign conversation tickets, non-native tools and tool errors cannot fulfill a check', t => {

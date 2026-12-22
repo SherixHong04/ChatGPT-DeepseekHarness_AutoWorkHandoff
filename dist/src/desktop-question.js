@@ -8,7 +8,9 @@ export function desktopQuestionAvailable() {
 export function validDesktopReply(row, offer, shownAt) {
     return row?.requestId === offer.requestId && row?.kind === 'answer' && shownAt !== null && row.shownAt === shownAt
         && Number.isSafeInteger(row.visibleMs) && row.visibleMs >= 0
-        && ['handoff', 'decline', 'cancelled', 'timeout'].includes(row.answer)
+        && ['handoff', 'decline', 'cancelled', 'timeout', 'gemini'].includes(row.answer)
+        && (row.answer !== 'gemini' || offer.geminiAvailable === true && offer.lockedProvider !== 'harness')
+        && (row.answer !== 'handoff' || offer.lockedProvider !== 'antigravity')
         && (row.answer !== 'timeout' || row.visibleMs >= 30_000);
 }
 /** Own user-facing app window; never changes the host's approval or security policy. */
@@ -66,7 +68,7 @@ export function desktopHandoffPrompt(diagnose, launch = spawn) {
                 }
             });
             child.stdin?.on('error', () => finish('unavailable'));
-            child.stdin?.end(JSON.stringify({ requestId: offer.requestId, title: offer.title }) + '\n');
+            child.stdin?.end(JSON.stringify({ requestId: offer.requestId, title: offer.title, geminiAvailable: offer.geminiAvailable === true, lockedProvider: offer.lockedProvider, choiceVersion: 1 }) + '\n');
         });
     };
 }

@@ -19,29 +19,51 @@ test('quota uses both actual native windows, drops account data and never spends
     assert(!JSON.stringify(observation).includes('Credits'));
 });
 test('long window constrains work and handoff independently of a healthy short window', () => {
-    const decision = assessQuota(observeQuota(usage(1, 81), at, at), undefined, at);
+    const decision = assessQuota(observeQuota(usage(1, 96), at, at), undefined, at);
     assert.equal(decision.allowWork, false);
     assert.equal(decision.allowHandoff, true);
     assert.equal(decision.allowReview, true);
     assert.equal(decision.allowResume, false);
     assert.equal(decision.recheckAt, at + 604800000);
-    const low = assessQuota(observeQuota(usage(1, 96), at, at), undefined, at);
+    const low = assessQuota(observeQuota(usage(1, 98), at, at), undefined, at);
     assert(!low.allowReview && !low.allowHandoff);
 });
-test('handoff threshold is strictly below 20 percent in either native window, with reserves unchanged', () => {
+test('weekly thresholds are one quarter while short-window boundaries stay unchanged', () => {
     for (const shortIsLow of [true, false]) {
-        for (const remaining of [20.01, 20, 19.99, 15, 14.99, 10, 9.99]) {
+        const scale = shortIsLow ? 1 : 0.25;
+        for (const remaining of [40, 39.99, 20.01, 20, 19.99, 15, 14.99, 10, 9.99].map(value => value * scale)) {
             const used = 100 - remaining;
             const observation = observeQuota(usage(shortIsLow ? used : 1, shortIsLow ? 1 : used), at, at);
             const decision = assessQuota(observation, undefined, at);
-            assert.equal(decision.allowWork, remaining >= 20);
-            assert.equal(decision.allowHandoff, remaining >= 15);
-            assert.equal(decision.allowReview, remaining >= 10);
-            assert.equal(decision.allowResume, false);
+            assert.equal(decision.allowWork, remaining >= 20 * scale);
+            assert.equal(decision.allowHandoff, remaining >= 15 * scale);
+            assert.equal(decision.allowReview, remaining >= 10 * scale);
+            assert.equal(decision.allowResume, remaining >= 40 * scale);
         }
     }
     const recovery = assessQuota(observeQuota(usage(60, 60), at, at), undefined, at);
     assert.equal(recovery.allowResume, true);
+});
+test('weekly scale accepts old configuration, preserves raw balances and chooses only blocking resets', () => {
+    const legacy = { ...defaultQuotaPolicy };
+    delete legacy.weeklyThresholdScale;
+    assert.equal(quotaPolicy(legacy).weeklyThresholdScale, 0.25);
+    const nowHealthy = assessQuota(observeQuota(usage(6, 88), at, at), legacy, at);
+    assert.deepEqual(nowHealthy.remaining, { short: 94, long: 12 });
+    assert(nowHealthy.allowWork && nowHealthy.allowResume);
+    const shortBlocks = assessQuota(observeQuota(usage(70, 88), at, at), undefined, at);
+    assert.equal(shortBlocks.recheckAt, at + 3600000);
+    const weekBlocks = assessQuota(observeQuota(usage(1, 91), at, at), undefined, at);
+    assert.equal(weekBlocks.allowWork, true);
+    assert.equal(weekBlocks.allowResume, false);
+    assert.equal(weekBlocks.recheckAt, at + 604800000);
+    const unchanged = assessQuota(observeQuota(usage(1, 88), at, at), { ...defaultQuotaPolicy, weeklyThresholdScale: 1 }, at);
+    assert.equal(unchanged.allowWork, false);
+    const otherPeriod = usage(1, 88);
+    otherPeriod.rateLimitsByLimitId.codex.secondary.windowDurationMins = 43200;
+    assert.equal(assessQuota(observeQuota(otherPeriod, at, at), undefined, at).allowWork, false);
+    for (const weeklyThresholdScale of [0, -1, 2, NaN, null, '0.25'])
+        assert.throws(() => quotaPolicy({ ...defaultQuotaPolicy, weeklyThresholdScale }), errorCode('INVALID_QUOTA_POLICY'));
 });
 test('missing, malformed, duplicate and other-bucket windows remain unknown', () => {
     for (const value of [null, {}, { ...usage(), rateLimitsByLimitId: {} },

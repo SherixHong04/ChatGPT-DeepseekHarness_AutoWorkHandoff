@@ -18,7 +18,7 @@ function noLink(filename) {
 }
 function json(filename, data) { noLink(filename); fs.writeFileSync(filename, JSON.stringify(data, null, 2) + '\n', { flag: 'wx' }); }
 const { values, positionals } = parseArgs({ allowPositionals: true, options: {
-  project: { type: 'string', multiple: true }, state: { type: 'string' }, 'harness-launcher': { type: 'string' },
+  project: { type: 'string', multiple: true }, state: { type: 'string' }, 'harness-launcher': { type: 'string' }, 'harness-desktop': { type: 'string' },
   model: { type: 'string' }, 'codex-home': { type: 'string' }, apply: { type: 'boolean' },
 } });
 const mode = positionals[0] ?? 'help';
@@ -51,6 +51,8 @@ if (mode === 'init') {
   if (!values.state && fs.existsSync(dataRoot)) throw Error('Default data directory already exists: preserve it and inspect the earlier installation');
   const workRoot = path.join(dataRoot, 'work');
   const launcher = noLink(values['harness-launcher']); if (!fs.statSync(launcher).isFile() || path.basename(launcher).toLowerCase() !== 'dsh.cmd') throw Error('Provide the installed Harness dsh.cmd file');
+  const desktop = values['harness-desktop'] === undefined ? undefined : noLink(values['harness-desktop']);
+  if (desktop && (!fs.statSync(desktop).isFile() || path.extname(desktop).toLowerCase() !== '.exe')) throw Error('Provide the installed Harness desktop executable');
   // Keep all runtime output out of authorized input trees to avoid accidental recursive packaging.
   for (const p of projects) if (state.toLowerCase() === p.toLowerCase() || state.toLowerCase().startsWith((p + path.sep).toLowerCase()) || p.toLowerCase().startsWith((state + path.sep).toLowerCase())
     || workRoot.toLowerCase() === p.toLowerCase() || workRoot.toLowerCase().startsWith((p + path.sep).toLowerCase()) || p.toLowerCase().startsWith((workRoot + path.sep).toLowerCase())) throw Error('State/copies and authorized source directories must be separate');
@@ -62,6 +64,7 @@ if (mode === 'init') {
   json(path.join(state, 'endpoint.local.json'), { launcher, profile: 'work-handoff-legacy', provider: 'deepseek-account', model: values.model ?? 'desktop-default-unused-by-managed-route' });
   const config = toolsConfig({ schemaVersion: 1, db: path.join(state, 'tasks.sqlite'), store: path.join(state, 'tool-records.sqlite'), workRoot,
     endpointFile: path.join(state, 'endpoint.local.json'), resourceRoots: projects, quotaPolicy: defaultQuotaPolicy, chatManagement: chat,
+    ...(desktop === undefined ? {} : { harnessDesktopExecutable: desktop }),
     quotaHooks: { ...defaultQuotaHookPolicy, scope: 'all-conversations' }, taskContext: { root: path.join(state, 'contexts') } });
   json(configFile, config);
   // Stage a personalized local plugin, never put this directory into a shared archive.
@@ -137,5 +140,5 @@ if (mode === 'init') {
     console.log('Removed owned registration/hooks/skill. Runtime data kept. Remove the local Harness plugin through its normal plugin manager.');
   }
 } else {
-  console.log('Work Handoff shared preview\n  node scripts/setup.mjs init --harness-launcher <installed-dsh.cmd> [--project <legacy-source-root>] [--state <new-state-root>]\n  node scripts/setup.mjs install [--apply] [--state <state-root>] [--codex-home <home>]\n  node scripts/setup.mjs uninstall [--apply] [--state <state-root>] [--codex-home <original-home>]\nAll supported conversations are monitored; task sources register automatically. No operation creates a model task, scheduler or trusted-hook record.');
+  console.log('Work Handoff shared preview\n  node scripts/setup.mjs init --harness-launcher <installed-dsh.cmd> [--harness-desktop <installed-desktop.exe>] [--project <legacy-source-root>] [--state <new-state-root>]\n  node scripts/setup.mjs install [--apply] [--state <state-root>] [--codex-home <home>]\n  node scripts/setup.mjs uninstall [--apply] [--state <state-root>] [--codex-home <original-home>]\nAll supported conversations are monitored; task sources register automatically. No operation creates a model task, scheduler or trusted-hook record.');
 }

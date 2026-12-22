@@ -17,7 +17,8 @@ export interface RunHost extends HarnessChatHost {
     prompt(request: { sessionId: string; requestId: string; mode: 'queue'; content: { type: 'text'; text: string }[] }, signal: AbortSignal): Promise<{ accepted: boolean }>;
   };
 }
-const PROTOCOL = 'work-handoff-managed-session-v1';
+export const RUN_PROTOCOL = 'work-handoff-managed-session-v1';
+const PROTOCOL = RUN_PROTOCOL;
 function request(value: unknown, policy: ChatPolicy): RunRequest {
   const row = record(value, ['kind', 'binding', 'commandId', 'directory', 'prompt', 'inputs'], '同聊天执行请求');
   requireCondition(row.kind === 'start' || row.kind === 'inspect', 'INVALID_RUN_OPERATION', '只允许启动已登记指令或查询。');

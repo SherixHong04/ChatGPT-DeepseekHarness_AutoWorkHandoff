@@ -9,5 +9,6 @@ export declare function followupPlan(packet: Packet, configFile: string): {
     scheduleArguments: string[];
     needsExplicitDueTimeAndMessage: boolean;
     nativeActivationVerified: boolean;
+    requiresConnectionCheck: boolean;
     prompt: string;
 };

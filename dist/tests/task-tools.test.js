@@ -72,6 +72,30 @@ test('threshold confirmation blocks packaging and new dispatch before the user c
     await f.tools.call('handoff_confirm', { ...args, reconsider: true }, { prompt: async () => 'handoff' });
     assert((await f.tools.call('handoff_publish', { input, revision: null })).task);
 });
+test('an explicit decline lets GPT work and review below the weekly reserve without allowing a handoff', async (t) => {
+    const f = setup(t, { launchJob: () => assert.fail('must not dispatch') });
+    const quota = (weeklyUsed) => {
+        const native = usage(baseTime);
+        native.rateLimitsByLimitId.codex.secondary.usedPercent = weeklyUsed;
+        return f.tools.call('handoff_record_quota', { usage: native, observedAt: baseTime });
+    };
+    await quota(96);
+    await f.tools.call('handoff_confirm', { ...f.ctx, title: 'Continue fixture' }, { prompt: async () => 'decline' });
+    const harness = f.enqueue();
+    await assert.rejects(f.tools.call('handoff_dispatch', { commandId: harness.id, conversationId: f.ctx.conversationId }), errorCode('HANDOFF_CONFIRMATION_REQUIRED'));
+    assert.equal((await f.call('handoff_next')).action, 'gpt_work');
+    const command = f.enqueue('task-a', 'work'), args = { commandId: command.id, conversationId: f.ctx.conversationId };
+    await quota(100);
+    await assert.rejects(f.tools.call('handoff_work_begin', args), errorCode('QUOTA_NOT_READY'));
+    await quota(99);
+    assert.equal((await f.tools.call('handoff_work_begin', args)).started, true);
+    const result = await f.tools.call('handoff_work_finish', { ...args, summary: 'Reviewed fixture', acceptanceNotes: ['Read the file'],
+        files: ['input.txt'], deletions: [] });
+    assert.equal((await f.call('handoff_next')).action, 'gpt_review');
+    const review = await f.call('handoff_review', { revision: f.revision(), resultId: result.command.resultId, snapshotId: result.snapshot.id,
+        decision: 'accept', reason: 'Verified the fixture file' });
+    assert.equal(review.accepted, true);
+});
 test('async dispatch persists a unique launch intent, handles lost response and refuses plan changes', async (t) => {
     let launches = 0;
     const f = setup(t, { launchJob: () => { launches++; return 123; } }), command = f.enqueue();
@@ -116,6 +140,22 @@ test('background job consumes its exact intent once and terminal receipt can set
     f.tools.store.update(command.id, job.token, previous => ({ ...previous, phase: 'unknown' }));
     await f.tools.call('handoff_recover_receipt', { commandId: command.id, conversationId: 'original-chat' });
     assert.equal(f.tools.store.get('job', command.id)?.phase, 'settled');
+    assert.equal(readFileSync(path.join(f.ledger.executionDirectory(command.id), '.fixture-prompt-count'), 'utf8'), '1\n');
+});
+test('approved legacy background dispatch and its runner both tolerate decreasing project reserves', async (t) => {
+    let job;
+    const f = setup(t, { launchJob: value => { job = value; return 123; } }, true);
+    const quota = async (remaining) => f.tools.call('handoff_record_quota', { usage: usage(f.now(), 100 - remaining), observedAt: f.now() });
+    await quota(17);
+    await f.tools.call('handoff_confirm', { ...f.ctx, title: 'Fixture legacy task' }, { prompt: async () => 'handoff' });
+    await quota(9);
+    const command = f.enqueue();
+    await f.tools.call('handoff_dispatch', { commandId: command.id, conversationId: f.ctx.conversationId, plan: { outputs: ['input.txt'], deletions: [] } });
+    assert(job);
+    await quota(1);
+    const peer = fileURLToPath(new URL('./fixtures/harness-peer.js', import.meta.url));
+    await runJob(f.config, command.id, job.token, { launch: (_endpoint, cwd) => ({ executable: process.execPath, args: [peer], cwd }) });
+    assert.equal(f.ledger.getCommand(command.id).status, 'succeeded');
     assert.equal(readFileSync(path.join(f.ledger.executionDirectory(command.id), '.fixture-prompt-count'), 'utf8'), '1\n');
 });
 test('GPT round trip requires actual review, writes with backup, verifies originals and completes', async (t) => {
@@ -200,13 +240,33 @@ test('tool-mediated Harness rework inherits the reviewed snapshot and then requi
     assert.equal(f.ledger.getTask('task-a').reworkCount, 1);
     assert.equal(f.ledger.getTask('task-a').stage, 'completed');
 });
+test('normal GPT tools inherit previous-version bytes and produce a fresh current-version review and commit', async (t) => {
+    const f = setup(t);
+    await f.quota();
+    const first = f.enqueue('task-a', 'work');
+    const firstArgs = { commandId: first.id, conversationId: f.ctx.conversationId };
+    const began = await f.tools.call('handoff_work_begin', firstArgs);
+    writeFileSync(path.join(began.directory, 'input.txt'), 'previous-version success\n');
+    const original = await f.tools.call('handoff_work_finish', { ...firstArgs, summary: 'first', acceptanceNotes: ['fixture'], files: ['input.txt'], deletions: [] });
+    await f.tools.call('handoff_publish', { input: f.input('task-a', 2), revision: f.revision() });
+    const next = f.enqueue('task-a', 'work'), nextArgs = { commandId: next.id, conversationId: f.ctx.conversationId };
+    const inherited = await f.tools.call('handoff_work_begin', { ...nextArgs, seedSnapshotId: original.snapshot.id });
+    assert.equal(readFileSync(path.join(inherited.directory, 'input.txt'), 'utf8'), 'previous-version success\n');
+    writeFileSync(path.join(inherited.directory, 'input.txt'), 'current-version reviewed result\n');
+    const final = await f.tools.call('handoff_work_finish', { ...nextArgs, summary: 'current requirements verified', acceptanceNotes: ['fixture'], files: ['input.txt'], deletions: [] });
+    assert.equal(final.snapshot.packetVersion, 2);
+    await f.call('handoff_review', { revision: f.revision(), resultId: final.command.resultId, snapshotId: final.snapshot.id, decision: 'accept', reason: 'Verified current-version content' });
+    const commit = await f.tools.call('handoff_prepare_commit', { revision: f.revision(), conversationId: f.ctx.conversationId, snapshotId: final.snapshot.id });
+    await f.tools.call('handoff_apply_commit', { conversationId: f.ctx.conversationId, commitId: commit.id });
+    assert.equal(readFileSync(path.join(f.resources, 'input.txt'), 'utf8'), 'current-version reviewed result\n');
+});
 test('tool quota store refuses old observations and never stores raw native account fields', async (t) => {
     const f = setup(t);
     await f.quota();
     await assert.rejects(f.tools.call('handoff_record_quota', { usage: usage(baseTime), observedAt: baseTime - 1 }), errorCode('STALE_QUOTA_UPDATE'));
     assert.equal((await f.call('handoff_next')).action, 'gpt_work');
     await f.tools.call('handoff_record_quota', { usage: usage(baseTime, 90), observedAt: baseTime });
-    assert.equal((await f.call('handoff_next')).action, 'wait_quota');
+    assert.equal((await f.call('handoff_next')).action, 'ask-handoff-confirmation');
     const data = readFileSync(f.tools.config.store);
     assert(!data.includes(Buffer.from('accountId')));
 });

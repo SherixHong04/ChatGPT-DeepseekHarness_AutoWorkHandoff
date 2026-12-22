@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 import { WakeStore, checkWake, acknowledgeWake, findWakeReceipt, wakeMessage, wakeDue } from '../src/local-wake.js';
 import type { ControlPort } from '../src/native-control.js';
 import { NativeRpcError } from '../src/native-control.js';
@@ -128,6 +129,44 @@ test('duplicate schedules preserve the original deadline and request; conflictin
     assert.equal(s.store.schedule(keyed).id, j.id);
     assert.throws(() => s.store.schedule({ ...keyed, dueAt: at + 40_000 }));
   } finally { s.close(); }
+});
+
+test('existing schedules without the weekly field remain idempotent after policy normalization',()=>{
+  const s=setup();
+  try{
+    const legacyPolicy={...s.job.policy};delete legacyPolicy.weeklyThresholdScale;
+    s.store.update(s.job.id,{policy:legacyPolicy});
+    const same=s.store.schedule({conversationId:s.job.conversationId,taskId:s.job.taskId,message:s.job.message,dueAt:at+80_000});
+    assert.equal(same.id,s.job.id);assert.equal(s.store.list().length,1);
+  }finally{s.close();}
+});
+
+test('explicit rescheduling upgrades an unsent legacy transport while preserving its original request and deadline', () => {
+  const s = setup();
+  try {
+    const old = { ...s.job }; delete old.controlTransport;
+    const db = new DatabaseSync(path.join(s.store.directory, 'wake.sqlite'));
+    try { db.prepare('UPDATE wake_jobs SET payload=? WHERE id=?').run(JSON.stringify(old), old.id); } finally { db.close(); }
+    const upgraded = s.store.schedule({ conversationId: old.conversationId, taskId: old.taskId, message: old.message, dueAt: at + 90_000 });
+    assert.equal(upgraded.controlTransport, 'proxy-or-stdio');
+    assert.equal(upgraded.id, old.id);
+    assert.equal(upgraded.requestId, old.requestId);
+    assert.equal(upgraded.dueAt, old.dueAt);
+  } finally { s.close(); }
+});
+
+test('wake uses the weekly 10 percent recovery boundary without changing short-window admission',async()=>{
+  for(const weeklyRemaining of [10,9.99]){
+    const s=setup(),now=at+20_000,p=port(()=>now);
+    const adapter:ControlPort={close(){},async request(method,params){
+      return method==='account/rateLimits/read'?usage(0,100-weeklyRemaining,now):p.adapter.request(method,params);
+    }};
+    try{
+      const result=await checkWake(s.store,s.job.id,adapter,()=>now);
+      assert.equal(result.phase,weeklyRemaining>=10?'queued':'quota-wait');
+      assert.equal(p.calls.includes('thread/queue/add'),weeklyRemaining>=10);
+    }finally{s.close();}
+  }
 });
 
 test('receipt reconciliation rejects copied text and only accepts exact native client identity plus content', async () => {

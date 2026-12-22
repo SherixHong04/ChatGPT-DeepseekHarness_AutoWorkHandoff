@@ -3,9 +3,9 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { id, positive, requireCondition, text } from './contracts.js';
+import { canonical, id, positive, requireCondition, text } from './contracts.js';
 import { assessQuota, defaultQuotaPolicy, observeQuota, quotaPolicy } from './quota.js';
-import { NativeRpcError } from './native-control.js';
+import { NativeRpcError, nativeFailureCode } from './native-control.js';
 const APP = 0x57485731;
 const terminal = new Set(['completed', 'failed', 'unknown', 'cancelled']);
 export function safeWakePath(filename) {
@@ -53,6 +53,7 @@ export class WakeStore {
         const job = { schemaVersion: 1, id: randomUUID(), conversationId: id(input.conversationId), taskId: id(input.taskId), requestId: randomUUID(),
             message: text(input.message, '唤醒指令', 16_384), createdAt: now, dueAt: input.dueAt, nextCheckAt: input.dueAt, phase: 'pending', checks: 0,
             reason: 'scheduled', lastCheckedAt: null, submissionId: null, turnId: null, baselineTurnId: null, evidence: null, policy: quotaPolicy(input.policy ?? defaultQuotaPolicy),
+            controlTransport: 'proxy-or-stdio',
             ...(input.queueProbe ? { queueProbe: true } : {}) };
         if (input.scheduleKey !== undefined)
             job.scheduleKey = id(input.scheduleKey, '计时幂等键');
@@ -61,8 +62,15 @@ export class WakeStore {
             const previous = this.list().find(j => j.conversationId === job.conversationId && j.taskId === job.taskId
                 && (job.scheduleKey ? j.scheduleKey === job.scheduleKey : !terminal.has(j.phase)));
             if (previous) {
-                requireCondition(previous.message === job.message && JSON.stringify(previous.policy) === JSON.stringify(job.policy)
+                requireCondition(previous.message === job.message && canonical(quotaPolicy(previous.policy)) === canonical(job.policy)
                     && (!job.scheduleKey || previous.dueAt === job.dueAt), 'WAKE_SCHEDULE_CONFLICT', '同一计时任务已有不同内容或到期时间，保留原任务。');
+                if (!previous.controlTransport && ['pending', 'quota-wait', 'busy', 'host-unavailable'].includes(previous.phase)) {
+                    const upgraded = { ...previous, controlTransport: 'proxy-or-stdio' };
+                    this.save(upgraded);
+                    this.event(previous.id, now, { event: 'transport-upgraded', controlTransport: upgraded.controlTransport });
+                    this.db.exec('COMMIT');
+                    return upgraded;
+                }
                 this.db.exec('COMMIT');
                 return previous;
             }
@@ -178,6 +186,7 @@ export async function checkWake(store, jobId, port, clock = Date.now) {
         const observation = { ...observeQuota(raw, observedAt, observedAt), source: 'codex-app-server-read' };
         const decision = assessQuota(observation, job.policy, clock());
         const evidence = { source: observation.source, observedAt, short: observation.short, long: observation.long,
+            ...(port.transport ? { transport: port.transport, fallbackReason: port.fallbackReason ?? null } : {}),
             ordinaryUsageAllowed: observation.ordinaryUsageAllowed, spendControlReached: observation.spendControlReached, remaining: decision.remaining };
         if (!decision.allowResume)
             return defer('quota-wait', decision.state === 'ready' ? 'resume-reserve-not-met' : decision.state, evidence, decision.recheckAt > clock() ? decision.recheckAt + 5000 : clock() + 120_000);
@@ -217,9 +226,9 @@ export async function checkWake(store, jobId, port, clock = Date.now) {
             return update({ phase: error instanceof NativeRpcError ? 'failed' : 'unknown', reason: error instanceof NativeRpcError ? 'native-queue-rejected' : 'native-send-uncertain' });
         }
     }
-    catch {
+    catch (error) {
         return defer(job.phase === 'dispatching' ? 'unknown'
-            : ['queued', 'started'].includes(job.phase) ? job.phase : 'host-unavailable', 'native-check-unavailable');
+            : ['queued', 'started'].includes(job.phase) ? job.phase : 'host-unavailable', 'native-check-unavailable', { failureCode: nativeFailureCode(error) });
     }
 }
 export function acknowledgeWake(store, jobId, requestId, conversationId, phase, now = Date.now()) {

@@ -28,7 +28,7 @@ export class ManagedWorker {
     }
     attempt(commandId) {
         const a = this.store.get('managed', commandId);
-        requireCondition(a?.request, 'MANAGED_ATTEMPT_MISSING', '执行请求尚未完整准备，保留现场，不重新派发。');
+        requireCondition(a, 'MANAGED_ATTEMPT_MISSING', '没有本请求的持久准备记录；保留现场，不重新派发。');
         return a;
     }
     async dispatch(c, binding, value) {
@@ -90,7 +90,9 @@ export class ManagedWorker {
             return { started: true, command: this.ledger.getCommand(c.id), acceptedAt: run.acceptedAt, sessionId: binding.sessionId, next: 'handoff_managed_inspect' };
         }
         catch (error) {
-            initial.phase = 'unknown';
+            initial.phase = !initial.request && !sending ? 'preparation_failed' : 'unknown';
+            if (initial.phase === 'preparation_failed')
+                initial.preparationFailure = { at: Date.now(), message: String(error).slice(0, 1500) };
             this.store.saveManaged(initial);
             const current = this.ledger.getCommand(c.id);
             if (current.workerId && !terminal(current.status))
@@ -99,25 +101,36 @@ export class ManagedWorker {
         }
     }
     async inspect(commandId) {
-        const attempt = this.attempt(commandId), run = await this.port(this.policy, { ...attempt.request, kind: 'inspect' });
+        const attempt = this.attempt(commandId);
+        if (!attempt.request)
+            return { attempt, run: null, waiting: attempt.phase === 'preparing',
+                preparation: { phase: attempt.phase, requestPrepared: false, executionStarted: false, redispatchAllowed: false,
+                    reason: attempt.preparationFailure?.message ?? 'No prepared desktop request; preserve the original command' } };
+        const run = await this.port(this.policy, { ...attempt.request, kind: 'inspect' });
         return { attempt, run, waiting: run.chat.active || run.turnReason !== 'completed' };
     }
-    async collect(commandId) {
+    async collect(commandId, selection) {
         const { attempt, run } = await this.inspect(commandId);
+        requireCondition(run && attempt.request, 'MANAGED_PREPARATION_INCOMPLETE', '请求未准备完成，没有可取回成果；保留原命令，不重派。');
         requireCondition((attempt.phase === 'accepted' || attempt.phase === 'collected') && run.phase === 'accepted', 'MANAGED_RESULT_NOT_READY', '指令接收或结算状态不明确，先对账。');
         requireCondition(!run.chat.active && run.turnReason === 'completed', 'HARNESS_STILL_WORKING', '仍在工作或没有正常完成，保留现场并稍后复查。');
         const command = this.ledger.getCommand(commandId), task = this.ledger.getTask(command.taskId);
+        const previousSelection = attempt.collection ?? attempt.plan;
+        const selected = executionPlan({ outputs: selection?.outputs ?? previousSelection.outputs,
+            deletions: selection?.deletions ?? previousSelection.deletions });
+        const selectionChanged = canonical({ outputs: previousSelection.outputs, deletions: previousSelection.deletions })
+            !== canonical({ outputs: selected.outputs, deletions: selected.deletions });
         const refreshing = attempt.phase === 'collected';
-        if (refreshing && run.sequence === attempt.sequence) {
+        if (refreshing && run.sequence === attempt.sequence && !selectionChanged) {
             await this.verifyLatest(commandId);
             return { command, snapshot: this.files.verifySnapshot(attempt.snapshotId), run, unchanged: true };
         }
-        if (refreshing)
+        if (refreshing && run.sequence !== attempt.sequence)
             requireCondition(run.messages.some(m => m.role === 'user' && m.seq > attempt.sequence), 'CONTINUATION_UNCONFIRMED', '聊天变化但没有核实新的用户要求，不自动替换成果。');
         requireCondition((command.status === 'running' || refreshing && command.status === 'succeeded') && task.control === 'open' && task.stage !== 'completed' && task.packetVersion === command.packetVersion, 'TASK_NOT_OPEN', '当前状态不允许发布最终成果。');
         const source = attempt.request.directory, local = checkedRoot(this.ledger.executionDirectory(commandId));
-        const manifest = attempt.plan.outputs.map(name => fingerprint(source, name));
-        for (const name of attempt.plan.deletions)
+        const manifest = selected.outputs.map(name => fingerprint(source, name));
+        for (const name of selected.deletions)
             requireCondition(!existsSync(resourcePath(source, name, false)), 'DELETION_NOT_CONFIRMED', '声明删除的文件仍存在。');
         for (const f of manifest) {
             const target = resourcePath(local, f.path, false);
@@ -126,16 +139,16 @@ export class ManagedWorker {
             copyFileSync(resourcePath(source, f.path), target);
             verifyResources(local, [f]);
         }
-        for (const name of attempt.plan.deletions)
+        for (const name of selected.deletions)
             if (existsSync(resourcePath(local, name, false)))
                 unlinkSync(resourcePath(local, name));
         verifyResources(source, manifest);
         const again = await this.port(this.policy, { ...attempt.request, kind: 'inspect' });
-        requireCondition(!again.chat.active && again.sequence === run.sequence, 'CHAT_CHANGED_DURING_COLLECTION', '读取期间用户继续工作，未发布成果，稍后重新读取。');
-        const snapshot = this.files.createSnapshot(commandId, attempt.plan.outputs, attempt.plan.deletions);
+        requireCondition(again.phase === 'accepted' && again.turnReason === 'completed' && !again.chat.active && again.sequence === run.sequence, 'CHAT_CHANGED_DURING_COLLECTION', '读取期间用户继续工作，未发布成果，稍后重新读取。');
+        const snapshot = this.files.createSnapshot(commandId, selected.outputs, selected.deletions);
         const output = {
             summary: '同一桌面聊天本轮已正常结束，实体成果已取回，尚需GPT按最新要求实际验收。',
-            acceptanceNotes: ['Latest chat sequence: ' + run.sequence, 'Inspect returns genuine user and assistant text, not reasoning or runtime context.'], files: snapshot.files
+            acceptanceNotes: ['Latest chat sequence: ' + run.sequence, 'Inspect returns recorded task messages only. Verify deliverables independently.'], files: snapshot.files
         };
         const completed = refreshing ? this.ledger.refreshObservedResult(commandId, output, 'Registered chat latest user turn, idle sequence ' + run.sequence)
             : this.ledger.receive({ ...this.receipt(commandId, 'succeeded'), output });
@@ -143,12 +156,14 @@ export class ManagedWorker {
         attempt.sequence = run.sequence;
         attempt.snapshotId = snapshot.id;
         attempt.resultId = completed.resultId;
+        attempt.collection = { outputs: selected.outputs, deletions: selected.deletions };
         this.store.saveManaged(attempt);
         return { command: completed, snapshot, run };
     }
     async verifyLatest(commandId) {
         const attempt = this.attempt(commandId), { run } = await this.inspect(commandId);
-        requireCondition(attempt.phase === 'collected' && !run.chat.active && run.sequence === attempt.sequence, 'CHAT_CHANGED_AFTER_COLLECTION', '收取后聊天有新活动或新要求，暂缓验收写回并保留现场。');
+        requireCondition(run && attempt.request, 'MANAGED_PREPARATION_INCOMPLETE', '请求未准备完成，没有可验收成果。');
+        requireCondition(attempt.phase === 'collected' && run.phase === 'accepted' && run.turnReason === 'completed' && !run.chat.active && run.sequence === attempt.sequence, 'CHAT_CHANGED_AFTER_COLLECTION', '收取后聊天有新活动或新要求，暂缓验收写回并保留现场。');
         const snapshot = this.files.verifySnapshot(attempt.snapshotId);
         verifyResources(attempt.request.directory, snapshot.files);
         for (const name of snapshot.deletions)

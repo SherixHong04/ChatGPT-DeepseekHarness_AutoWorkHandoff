@@ -23,6 +23,7 @@ export interface WakeJob {
     queueProbe?: boolean;
     queuedAt?: number;
     scheduleKey?: string;
+    controlTransport?: 'proxy-or-stdio';
 }
 export declare function safeWakePath(filename: string): string;
 export declare class WakeStore {

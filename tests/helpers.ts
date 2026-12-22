@@ -25,7 +25,7 @@ export function fixture(t: TestContext) {
     ledger.close();
     const absolute = realpathSync(root);
     assert(absolute.startsWith(realpathSync(cases) + path.sep) && path.basename(absolute).startsWith('case-'));
-    rmSync(absolute, { recursive: true, force: true });
+    rmSync(absolute, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const input = (taskId = 'task-a', version = 1) => ({ taskId, version, requirementsVersion: version,
     title: 'Local task', objective: 'Edit the designated sample', requirements: ['preserve meaning'],

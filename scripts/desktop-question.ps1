@@ -91,6 +91,17 @@ if (-not $dark) {
 $title=$form.FindName('TaskTitle');$title.Text=[string]$request.title;$title.ToolTip=[string]$request.title
 $count=$form.FindName('Countdown');$progress=$form.FindName('Remaining')
 $yes=$form.FindName('YesButton');$no=$form.FindName('NoButton');$close=$form.FindName('CloseButton')
+$gemini=$form.FindName('GeminiButton')
+$gemini.IsEnabled=($request.choiceVersion -eq 1 -and $request.geminiAvailable -eq $true -and $request.lockedProvider -ne 'harness')
+$yes.IsEnabled=($request.lockedProvider -ne 'antigravity')
+$defaultName=if ($yes.IsEnabled) {'DeepSeek'} else {'Gemini'}
+$count.Text='30 秒后自动转给 '+$defaultName
+if (-not $gemini.IsEnabled) {
+  $gemini.Opacity=0.45
+  $gemini.ToolTip=if ($request.lockedProvider) {'任务已绑定原接手端'} else {'请先在 Antigravity 中启用 Work Handoff 并保持运行'}
+  [Windows.Controls.ToolTipService]::SetShowOnDisabled($gemini,$true)
+}
+if (-not $yes.IsEnabled) {$yes.Opacity=0.45}
 $script:handle=[IntPtr]::Zero
 $script:shownAt=$null
 $script:visibleMs=0L
@@ -109,11 +120,12 @@ $timer.Add_Tick({
     $gap=$now-$script:lastTick
     if ($script:lastTick -gt 0 -and $gap -le 2000) { $script:visibleMs+=$gap }
     $script:lastTick=$now
-    $count.Text=([Math]::Max(0,[Math]::Ceiling((30000-$script:visibleMs)/1000))).ToString('0')+' 秒后自动转交'
+    $count.Text=([Math]::Max(0,[Math]::Ceiling((30000-$script:visibleMs)/1000))).ToString('0')+' 秒后自动转给 '+$defaultName
     $progress.Value=[Math]::Max(0,30000-$script:visibleMs)
     if ($script:visibleMs -ge 30000) { $script:answer='timeout';$form.Close() }
   } else { $script:lastTick=0L;$count.Text='倒计时已暂停' }
 })
+$gemini.Add_Click({$script:answer='gemini';$form.Close()})
 $yes.Add_Click({$script:answer='handoff';$form.Close()})
 $no.Add_Click({$script:answer='decline';$form.Close()})
 $close.Add_Click({$script:answer='cancelled';$form.Close()})

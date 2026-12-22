@@ -8,12 +8,15 @@ import type { RunState } from '../src/managed-session.js';
 import { fixture, baseTime, errorCode } from './helpers.js';
 import { defaultQuotaPolicy } from '../src/quota.js';
 import type { TestContext } from 'node:test';
-async function setup(t: TestContext) {
+async function setup(t: TestContext, autoContext=false) {
   const f = fixture(t), queue = path.join(f.root, 'queue'), shared = path.join(f.root, 'shared'); mkdirSync(queue); mkdirSync(shared);
   const endpoint = path.join(f.root, 'endpoint.json'), config = path.join(f.root, 'tools.json');
   writeFileSync(endpoint, JSON.stringify({ launcher: path.join(f.root, 'dsh.cmd'), profile: 'work-handoff-fixture', provider: 'deepseek-account', model: 'test' }));
+  if(autoContext) mkdirSync(path.join(f.root,'contexts'));
   writeFileSync(config, JSON.stringify({ schemaVersion: 1, db: f.db, store: path.join(f.root, 'tools.sqlite'), workRoot: f.workRoot,
-    endpointFile: endpoint, resourceRoots: [f.resources], quotaPolicy: defaultQuotaPolicy, chatManagement: { queueRoot: queue, workspaceRoot: shared, enabledAt: baseTime } }));
+    endpointFile: endpoint, resourceRoots: [f.resources], quotaPolicy: defaultQuotaPolicy,
+    ...(autoContext?{taskContext:{root:path.join(f.root,'contexts')}}:{}),
+    chatManagement: { queueRoot: queue, workspaceRoot: shared, enabledAt: baseTime } }));
   let active = false, seq = 5, sends = 0, lost = false, changing = false, archived = false;
   const chat = (sessionId: string) => ({ sessionId, workspaceId: 'test-ws', title: 'task', sequence: seq, active, archived });
   const port: ManagedPort = async (_policy, input): Promise<RunState> => {
@@ -37,6 +40,22 @@ async function setup(t: TestContext) {
   return { ...f, tools, call, command, args, revision, sends: () => sends, lost: () => { lost = true; },
     idle: () => { active = false; seq++; }, change: () => { seq++; }, changing: () => { changing = true; } };
 }
+test('preparation resource conflict is inspectable and never sends or redispatches', async t => {
+  const f=await setup(t);
+  writeFileSync(path.join(f.resources,'input.txt'),'live fact changed after publication');
+  await assert.rejects(f.tools.call('handoff_dispatch',f.args),errorCode('RESOURCE_CHANGED'));
+  assert.equal(f.sends(),0);
+  const inspected=await f.tools.call('handoff_managed_inspect',{commandId:f.command.id,conversationId:'original-chat'}) as any;
+  assert.equal(inspected.attempt.phase,'preparation_failed');
+  assert.equal(inspected.preparation.executionStarted,false);
+  assert.equal(inspected.preparation.redispatchAllowed,false);
+  assert.equal(inspected.run,null);
+  assert.match(inspected.preparation.reason,/资源已改变/);
+  await assert.rejects(f.tools.call('handoff_managed_collect',{commandId:f.command.id,conversationId:'original-chat'}),errorCode('MANAGED_PREPARATION_INCOMPLETE'));
+  assert.equal((await f.tools.call('handoff_dispatch',f.args) as any).started,false);
+  assert.equal(f.sends(),0);
+});
+
 test('formal managed tools dispatch once, wait while active, collect stable files and preserve original until commit', async t => {
   const f = await setup(t);
   assert.equal((await f.tools.call('handoff_dispatch', f.args) as { started: boolean }).started, true);
@@ -48,6 +67,46 @@ test('formal managed tools dispatch once, wait while active, collect stable file
   const commit = await f.tools.call('handoff_prepare_commit', { conversationId: 'original-chat', revision: f.revision(), snapshotId: result.snapshot.id }) as { id: string };
   f.change(); await assert.rejects(f.tools.call('handoff_apply_commit', { conversationId: 'original-chat', commitId: commit.id }), errorCode('CHAT_CHANGED_AFTER_REVIEW'));
   assert.equal(readFileSync(path.join(f.resources, 'input.txt'), 'utf8'), 'only designated task content\n');
+});
+
+test('confirmed 17 to 9 to 1 percent transfer prepares files and chat and dispatches once', async t => {
+  const f=await setup(t,true),ctx={taskId:'approved-task',conversationId:'original-chat'};
+  const quota=async(remaining:number,allowed=true)=>f.tools.call('handoff_record_quota',{observedAt:baseTime,usage:{ordinaryUsageAllowed:allowed,
+    rateLimits:{spendControlReached:false,primary:{usedPercent:100-remaining,windowDurationMins:300,resetsAt:baseTime/1000+3600},
+      secondary:{usedPercent:18,windowDurationMins:10080,resetsAt:baseTime/1000+604800}}}});
+  await quota(17);let prompts=0;
+  await f.tools.call('handoff_confirm',{...ctx,title:'Known fixture task'},{prompt:async()=>{prompts++;return 'handoff';}});
+  await quota(9);
+  const prepared=await f.tools.call('handoff_prepare_context',{...ctx,projectRoot:f.resources,files:['input.txt'],summary:'Fixture only'}) as any;
+  assert.equal(prepared.state,'ready');
+  await f.tools.call('handoff_publish',{input:{...f.input(ctx.taskId),deadlineAt:null},revision:null});
+  await f.tools.call('handoff_chat_prepare',ctx);
+  assert.equal((await f.tools.call('handoff_next',ctx) as any).action,'harness_handoff');
+  const request={idempotencyKey:'confirmed-drop-once',packetVersion:1,side:'harness',kind:'execute',instructions:'Fixture only'};
+  const command=await f.tools.call('handoff_enqueue',{...ctx,revision:f.ledger.getTask(ctx.taskId).revision,request}) as any;
+  const args={commandId:command.id,conversationId:ctx.conversationId,plan:{outputs:['input.txt'],deletions:[]}};
+  await quota(1,false);
+  await assert.rejects(f.tools.call('handoff_dispatch',args),errorCode('QUOTA_NOT_READY'));assert.equal(f.sends(),0);
+  await quota(1);
+  assert.equal((await f.tools.call('handoff_dispatch',args) as any).started,true);
+  await quota(0,false);
+  assert.equal((await f.tools.call('handoff_dispatch',args) as any).started,false);
+  assert.equal(f.sends(),1);assert.equal(prompts,1);
+  assert.equal(readFileSync(path.join(f.resources,'input.txt'),'utf8'),'only designated task content\n');
+});
+
+test('an approved handoff cannot start a task that was subsequently paused or cancelled',async t=>{
+  for(const operation of ['pause','cancel'] as const){
+    const f=await setup(t);
+    await f.tools.call('handoff_record_quota',{observedAt:baseTime,usage:{ordinaryUsageAllowed:true,rateLimits:{spendControlReached:false,
+      primary:{usedPercent:91,windowDurationMins:300,resetsAt:baseTime/1000+3600},
+      secondary:{usedPercent:10,windowDurationMins:10080,resetsAt:baseTime/1000+604800}}}});
+    await f.tools.call('handoff_confirm',{taskId:'task-a',conversationId:'original-chat',title:'Known fixture task'},
+      {prompt:async()=> 'handoff'});
+    await f.call('handoff_control',{revision:f.revision(),operation,idempotencyKey:'confirmed-'+operation});
+    await assert.rejects(f.tools.call('handoff_dispatch',f.args),errorCode('TASK_NOT_OPEN'));
+    assert.equal(f.sends(),0);
+  }
 });
 test('uncertain desktop acceptance never sends a second prompt, including after reopening task tools', async t => {
   const f = await setup(t); f.lost(); await assert.rejects(f.tools.call('handoff_dispatch', f.args));
@@ -79,6 +138,36 @@ test('a genuine later user turn can be collected without sending a model request
   assert.equal(f.sends(), 1); assert.equal(f.ledger.getTask('task-a').reworkCount, 0);
   await assert.rejects(f.call('handoff_review', { revision: f.revision(), resultId: first.command.resultId, snapshotId: first.snapshot.id, decision: 'accept', reason: 'old fixture view' }), errorCode('STALE_RESULT'));
 });
+test('a collection can include explicitly selected files added by later user requirements', async t => {
+  const f = await setup(t); await f.tools.call('handoff_dispatch', f.args); f.idle();
+  const context = { commandId: f.command.id, conversationId: 'original-chat' };
+  const first = await f.tools.call('handoff_managed_collect', context) as any;
+  await f.call('handoff_review', { revision: f.revision(), resultId: first.command.resultId, snapshotId: first.snapshot.id, decision: 'accept', reason: 'first view' });
+  const inspected = await f.tools.call('handoff_managed_inspect', context) as any;
+  writeFileSync(path.join(inspected.attempt.request.directory, 'added.txt'), 'new user deliverable');
+  const latest = await f.tools.call('handoff_managed_collect', { ...context, files: ['input.txt', 'added.txt'] }) as any;
+  assert.deepEqual(latest.snapshot.files.map((file: { path: string }) => file.path), ['input.txt', 'added.txt']);
+  assert.notEqual(latest.command.resultId, first.command.resultId);
+  assert.equal(f.sends(), 1);
+  assert.equal(f.ledger.getTask('task-a').reworkCount, 0);
+  await assert.rejects(f.tools.call('handoff_prepare_commit', { snapshotId: first.snapshot.id, revision: f.revision(), conversationId: 'original-chat' }), errorCode('REVIEW_REQUIRED'));
+  const again = await f.tools.call('handoff_managed_collect', context) as any;
+  assert.equal(again.unchanged, true);
+  assert.equal(again.snapshot.files.length, 2);
+});
+
+test('user continuation invalidates a GPT result derived from the earlier remote snapshot', async t => {
+  const f = await setup(t); await f.tools.call('handoff_dispatch', f.args); f.idle();
+  const original = await f.tools.call('handoff_managed_collect', { commandId: f.command.id, conversationId: 'original-chat' }) as any;
+  const command = f.enqueue('task-a', 'work');
+  const context = { commandId: command.id, conversationId: 'original-chat' };
+  await f.tools.call('handoff_work_begin', { ...context, seedSnapshotId: original.snapshot.id });
+  const final = await f.tools.call('handoff_work_finish', { ...context, summary: 'local finish', acceptanceNotes: ['fixture'], files: ['input.txt'], deletions: [] }) as any;
+  f.change();
+  await assert.rejects(f.call('handoff_review', { revision: f.revision(), resultId: final.command.resultId, snapshotId: final.snapshot.id,
+    decision: 'accept', reason: 'outdated source' }), errorCode('CHAT_CHANGED_AFTER_COLLECTION'));
+});
+
 test('formal shared pipeline accepts an actual fixture file, verifies backup, commits and archives once', async t => {
   const f = await setup(t); await f.tools.call('handoff_dispatch', f.args); f.idle();
   const result = await f.tools.call('handoff_managed_collect', { commandId: f.command.id, conversationId: 'original-chat' }) as any;

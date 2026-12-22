@@ -60,6 +60,8 @@ export declare class FileEngine {
     getBaseline(baselineId: string): Baseline;
     baselineDirectory(baselineId: string): string;
     createBaseline(taskId: string, version?: number): Baseline;
+    verifySeedSnapshot(commandId: string, snapshotId: string): Snapshot;
+    getWorkCopy(commandId: string): WorkCopy;
     prepareExecution(commandId: string, baselineId: string, seedSnapshotId?: string | null): WorkCopy;
     getSnapshot(snapshotId: string): Snapshot;
     snapshotDirectory(snapshotId: string): string;

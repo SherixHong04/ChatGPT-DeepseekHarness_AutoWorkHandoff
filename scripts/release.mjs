@@ -13,6 +13,7 @@ const allowed = ['src', 'tests', 'dist', 'scripts', 'skills', 'plugins', 'config
   'verification/RESULTS.md', 'verification/install-check.json', 'verification/LOCAL-WAKE.md'];
 const files = [];
 function visit(relative) {
+  if (relative.replaceAll('\\', '/') === 'docs/YUMIAO-DYNAMIC-FACTS.md') return;
   const filename = path.join(root, relative), st = fs.lstatSync(filename);
   if (st.isSymbolicLink()) throw Error('Linked release resource refused: ' + relative);
   if (st.isDirectory()) { for (const name of fs.readdirSync(filename).sort()) visit(path.join(relative, name)); return; }

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { NativeControl } from './native-control.js';
+import { NativeControl, nativeFailureCode } from './native-control.js';
 import { acknowledgeWake, checkWake, findWakeReceipt, safeWakePath, WakeStore, wakeDue } from './local-wake.js';
 import { quotaPolicy } from './quota.js';
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -64,7 +64,30 @@ async function main() {
             const policy = values.policy ? quotaPolicy(JSON.parse(fs.readFileSync(safeWakePath(values.policy), 'utf8')).quotaPolicy) : undefined;
             const job = store.schedule({ conversationId: required(values.thread ?? process.env.CODEX_THREAD_ID), taskId: required(values.task),
                 dueAt, message: required(values.message), ...(policy ? { policy } : {}), ...(values.key ? { scheduleKey: values.key } : {}), ...(values['queue-probe'] ? { queueProbe: true } : {}) });
-            output(job);
+            let connectionCheck = { checked: false, reason: 'existing-delivery-or-terminal-state' };
+            if (['pending', 'host-unavailable', 'quota-wait', 'busy'].includes(job.phase)) {
+                let port;
+                try {
+                    port = await NativeControl.connect({ allowStdio: job.controlTransport === 'proxy-or-stdio' });
+                    const state = await port.request('thread/read', { threadId: job.conversationId });
+                    if (state.thread?.id !== job.conversationId)
+                        throw new Error('WRONG_WAKE_THREAD');
+                    const queue = await port.request('thread/queue/list', { threadId: job.conversationId, limit: 100 });
+                    if (!Array.isArray(queue.data))
+                        throw new Error('NATIVE_QUEUE_UNAVAILABLE');
+                    connectionCheck = { checked: true, connected: true, transport: port.transport, fallbackReason: port.fallbackReason ?? null,
+                        threadStatus: state.thread.status, queueSupported: true, activationVerified: false };
+                }
+                catch (error) {
+                    connectionCheck = { checked: true, connected: false, failureCode: nativeFailureCode(error), activationVerified: false };
+                }
+                finally {
+                    port?.close();
+                }
+            }
+            output({ ...job, connectionCheck });
+            if (connectionCheck.connected === false)
+                process.exitCode = 2;
             if (values.detached) {
                 const log = fs.openSync(safeWakePath(path.join(directory, 'runner.log')), 'a');
                 try {
@@ -96,7 +119,7 @@ async function main() {
             if (job.requestId !== required(values.request) || job.conversationId !== required(values.thread))
                 throw new Error('WAKE_ACK_MISMATCH');
             if (job.phase !== 'completed') {
-                const port = await NativeControl.connect();
+                const port = await NativeControl.connect({ allowStdio: job.controlTransport === 'proxy-or-stdio' });
                 try {
                     if (!await findWakeReceipt(port, job, directory))
                         throw new Error('ORIGINAL_NATIVE_MESSAGE_NOT_CONFIRMED');
@@ -109,11 +132,12 @@ async function main() {
             return;
         }
         if (mode === 'inspect') {
-            const port = await NativeControl.connect();
+            const port = await NativeControl.connect({ allowStdio: true });
             try {
                 const quota = await port.request('account/rateLimits/read'), thread = await port.request('thread/read', { threadId: required(values.thread) });
                 const q = quota.rateLimitsByLimitId?.codex ?? quota.rateLimits;
-                output({ source: 'codex-app-server-read', observedAt: Date.now(), primary: q?.primary, secondary: q?.secondary,
+                output({ source: 'codex-app-server-read', transport: port.transport, fallbackReason: port.fallbackReason ?? null,
+                    observedAt: Date.now(), primary: q?.primary, secondary: q?.secondary,
                     ordinaryUsageAllowed: quota.ordinaryUsageAllowed, spendControlReached: q?.spendControlReached,
                     thread: { id: thread.thread?.id, status: thread.thread?.status }, modelCalls: 0 });
             }
@@ -142,12 +166,12 @@ async function main() {
                         continue;
                     let port;
                     try {
-                        port = await NativeControl.connect();
+                        port = await NativeControl.connect({ allowStdio: job.controlTransport === 'proxy-or-stdio' });
                         await checkWake(store, job.id, port);
                     }
-                    catch {
+                    catch (error) {
                         store.update(job.id, { phase: job.phase === 'dispatching' ? 'unknown' : ['queued', 'started'].includes(job.phase) ? job.phase : 'host-unavailable',
-                            reason: 'native-connection-unavailable', checks: job.checks + 1, lastCheckedAt: Date.now(), nextCheckAt: Date.now() + 120_000 });
+                            reason: 'native-connection-unavailable', evidence: { failureCode: nativeFailureCode(error) }, checks: job.checks + 1, lastCheckedAt: Date.now(), nextCheckAt: Date.now() + 120_000 });
                     }
                     finally {
                         port?.close();

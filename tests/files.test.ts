@@ -95,6 +95,24 @@ test('a new execution inherits the selected immutable snapshot including additio
   const other = f.ledger.claim(f.enqueue('task-b').id, 'other-worker').command;
   assert.throws(() => f.engine.prepareExecution(other.id, otherBaseline.id, seed.id), errorCode('SNAPSHOT_SEED_MISMATCH'));
 });
+test('a new GPT task version inherits prior success only while original file hashes remain identical', t => {
+  const f = setup(t);
+  writeFileSync(path.join(f.directory, 'input.txt'), 'old version result');
+  const seed = f.engine.createSnapshot(f.command.id, ['input.txt']); f.success(['input.txt']);
+  f.ledger.publishPacket(createPacket(f.input('task-a', 2), f.packet().createdAt), f.ledger.getTask('task-a').revision);
+  const next = f.ledger.claim(f.enqueue('task-a', 'work').id, 'new-version-worker').command;
+  const baseline = f.engine.createBaseline('task-a', 2);
+  f.engine.prepareExecution(next.id, baseline.id, seed.id);
+  assert.equal(readFileSync(path.join(f.ledger.executionDirectory(next.id), 'input.txt'), 'utf8'), 'old version result');
+  assert.equal(f.engine.getWorkCopy(next.id).seedSnapshotId, seed.id);
+  assert.throws(() => f.engine.prepareCommit(seed.id, f.ledger.getTask('task-a').revision), errorCode('STALE_SNAPSHOT'));
+  writeFileSync(path.join(f.resources, 'input.txt'), 'new user original content');
+  f.ledger.publishPacket(createPacket(f.input('task-a', 3), f.packet().createdAt), f.ledger.getTask('task-a').revision);
+  const changed = f.enqueue('task-a', 'work');
+  assert.throws(() => f.engine.verifySeedSnapshot(changed.id, seed.id), errorCode('SNAPSHOT_REBASE_CONFLICT'));
+  assert.equal(f.ledger.getCommand(changed.id).status, 'queued');
+});
+
 test('stage snapshots remain stable while the worker continues; incomplete results cannot write back', t => {
   const f = setup(t); writeFileSync(path.join(f.directory, 'input.txt'), 'stage one');
   const first = f.engine.createSnapshot(f.command.id, ['input.txt']);

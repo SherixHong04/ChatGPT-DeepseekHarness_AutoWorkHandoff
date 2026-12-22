@@ -36,6 +36,7 @@ export interface RunHost extends HarnessChatHost {
         }>;
     };
 }
+export declare const RUN_PROTOCOL = "work-handoff-managed-session-v1";
 export declare class ManagedSession {
     private readonly host;
     private readonly policy;

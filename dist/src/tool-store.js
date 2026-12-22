@@ -40,6 +40,12 @@ export class ToolStore {
             .run(kind, name, digest(value), canonical(value));
     }
     quota() { return this.get('quota', 'codex'); }
+    pinWorker(value) {
+        this.db.prepare('INSERT OR IGNORE INTO records VALUES(?,?,?,?)').run('worker', value.taskId, digest(value), canonical(value));
+        const actual = this.get('worker', value.taskId);
+        requireCondition(actual.conversationId === value.conversationId && actual.provider === value.provider, 'WORKER_ALREADY_BOUND', '任务已绑定原接手端，不能因默认设置变化而改绑。');
+        return actual;
+    }
     noteConsentRecovery(at) {
         const previous = this.get('consent-recovery', 'codex');
         if (!previous || previous.at < at)

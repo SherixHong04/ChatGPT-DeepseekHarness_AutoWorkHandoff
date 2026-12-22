@@ -147,15 +147,33 @@ export class FileEngine {
       return baseline;
     });
   }
+  verifySeedSnapshot(commandId: string, snapshotId: string): Snapshot {
+    const command = this.ledger.getCommand(commandId), seed = this.verifySnapshot(snapshotId);
+    requireCondition(seed.taskId === command.taskId && seed.packetVersion <= command.packetVersion,
+      'SNAPSHOT_SEED_MISMATCH', '继承成果须属于同一任务及当前或较早任务包。');
+    if (seed.packetVersion === command.packetVersion) return seed;
+    const baseline = this.getBaseline(seed.baselineId), previous = this.packet(seed.taskId, seed.packetVersion);
+    const target = this.packet(command.taskId, command.packetVersion).packet;
+    requireCondition(command.side === 'work' && baseline.taskId === seed.taskId && baseline.packetVersion === seed.packetVersion
+      && baseline.packetSha256 === previous.sha256 && canonical(baseline.files) === canonical(previous.packet.resources)
+      && canonical(baseline.files) === canonical(target.resources),
+      'SNAPSHOT_REBASE_CONFLICT', '原始文件基准已变化，需合并差异后重新登记成果，不能直接继承旧内容。');
+    const source = this.ledger.getCommand(seed.commandId);
+    requireCondition(source.status === 'succeeded' && source.resultId
+      && canonical(this.ledger.verifyResult(source.resultId).output.files) === canonical(seed.files),
+      'SNAPSHOT_SEED_NOT_CURRENT', '跨版本继承须选择源指令最新的成功成果快照。');
+    return seed;
+  }
+  getWorkCopy(commandId: string): WorkCopy { return this.get<WorkCopy>('copy', commandId); }
   prepareExecution(commandId: string, baselineId: string, seedSnapshotId: string | null = null): WorkCopy {
     return this.locked(`copy:${commandId}`, () => {
       const command = this.ledger.getCommand(commandId), baseline = this.getBaseline(baselineId);
       this.packet(command.taskId, command.packetVersion);
       requireCondition(command.executionId && !terminal(command.status) && command.status !== 'unknown', 'EXECUTION_NOT_ACTIVE', '只为已登记且状态明确的执行准备工作副本。');
       requireCondition(baseline.taskId === command.taskId && baseline.packetVersion === command.packetVersion, 'BASELINE_MISMATCH', '工作副本基准不匹配。');
-      const seed = seedSnapshotId ? this.verifySnapshot(seedSnapshotId) : null;
-      if (seed) requireCondition(seed.taskId === command.taskId && seed.packetVersion === command.packetVersion && seed.baselineId === baselineId,
-        'SNAPSHOT_SEED_MISMATCH', '继承成果必须属于同一任务、任务包及原件基准。');
+      const seed = seedSnapshotId ? this.verifySeedSnapshot(commandId, seedSnapshotId) : null;
+      if (seed && seed.packetVersion === command.packetVersion) requireCondition(seed.baselineId === baselineId,
+        'SNAPSHOT_SEED_MISMATCH', '同版本继承成果必须属于同一原件基准。');
       const expected = seed ? [...baseline.files.filter(file => ![...seed.files.map(item => item.path), ...seed.deletions]
         .some(name => pathKey(name) === pathKey(file.path))), ...seed.files] : baseline.files;
       const root = this.ledger.executionDirectory(commandId);

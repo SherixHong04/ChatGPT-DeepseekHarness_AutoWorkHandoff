@@ -1,13 +1,15 @@
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { HarnessChatManager, apply } from '../src/harness-chat-plugin.js';
 import type { HarnessChatHost } from '../src/harness-chat-plugin.js';
 import { chatPolicy, FileChatPort, initializeChatQueue, newChatBinding, validateChatOperation } from '../src/harness-chats.js';
 import type { ChatBinding, ChatPort, ChatState } from '../src/harness-chats.js';
 import { TaskTools } from '../src/task-tools.js';
+import { HarnessDesktop } from '../src/harness-desktop.js';
+import { RUN_PROTOCOL } from '../src/managed-session.js';
 import { defaultQuotaPolicy } from '../src/quota.js';
 import { HandoffError } from '../src/contracts.js';
 import type { Command } from '../src/contracts.js';
@@ -138,12 +140,15 @@ test('missing or mismatched plugin readiness cannot create an ungrouped fallback
   assert.equal(f.counts().creates, 0);
 });
 
-function toolSetup(t: TestContext) {
+function toolSetup(t: TestContext, startDesktop?: (f: ReturnType<typeof setup>) => Promise<void>) {
   const f = setup(t), endpoint = path.join(f.root, 'endpoint.json'), config = path.join(f.root, 'tools.json');
   writeFileSync(endpoint, JSON.stringify({ launcher: path.join(f.root, 'dsh.cmd'), profile: 'work-handoff-fixture', provider: 'deepseek-account', model: 'deepseek-flash' }));
   writeFileSync(config, JSON.stringify({ schemaVersion: 1, db: f.db, store: path.join(f.root, 'tools.sqlite'), workRoot: f.workRoot,
-    endpointFile: endpoint, resourceRoots: [f.resources], quotaPolicy: defaultQuotaPolicy, chatManagement: f.policy }));
-  const port: ChatPort = { call: operation => f.manager.call(operation) }, tools = new TaskTools(config, { clock: () => baseTime, chatPort: port });
+    endpointFile: endpoint, resourceRoots: [f.resources], quotaPolicy: defaultQuotaPolicy, chatManagement: f.policy,
+    ...(startDesktop && { harnessDesktopExecutable: path.join(f.root, 'Harness.exe') }) }));
+  const port: ChatPort = { call: operation => f.manager.call(operation) };
+  const tools = new TaskTools(config, { clock: () => baseTime,
+    ...(startDesktop ? { launchHarnessDesktop: () => startDesktop(f) } : { chatPort: port }) });
   f.onCleanup(() => tools.close());
   const context = { taskId: 'task-a', conversationId: 'original-chat' }, revision = () => f.ledger.getTask('task-a').revision;
   const call = (name: string, args = {}) => tools.call(name, { ...context, ...args });
@@ -159,8 +164,36 @@ function toolSetup(t: TestContext) {
     return tools.call('handoff_work_finish', { commandId: command.id, conversationId: 'original-chat', summary: 'verified unchanged',
       acceptanceNotes: ['actual content inspected'], files: ['input.txt'], deletions: [] }) as Promise<{ command: Command; snapshot: { id: string } }>;
   };
-  return { ...f, tools, call, revision, publish, gptResult };
+  return { ...f, tools, call, revision, publish, gptResult, quota };
 }
+
+test('an authorized prepare wakes a closed Harness once and continues the original chat binding', async t => {
+  let launches = 0;
+  const f = toolSetup(t, async fixture => {
+    launches++;
+    assert.deepEqual(readdirSync(path.join(fixture.policy.queueRoot, 'requests')), []);
+    await apply({ ...fixture.host, effect(action) { fixture.onCleanup(action()); }, logger: { warn() {} } }, fixture.policy);
+    writeFileSync(path.join(fixture.policy.queueRoot, 'run-ready.json'), JSON.stringify({ protocol: RUN_PROTOCOL,
+      workspaceRoot: fixture.policy.workspaceRoot, pid: process.pid }));
+  });
+  await f.publish();
+  await assert.rejects(f.call('handoff_chat_prepare'), errorCode('QUOTA_NOT_READY'));
+  assert.equal(launches, 0);
+  await f.quota();
+  const results = await Promise.all([f.call('handoff_chat_prepare'), f.call('handoff_chat_prepare')]) as { binding: ChatBinding }[];
+  for (const result of results) assert.equal(result.binding.sessionId, f.binding().sessionId);
+  await f.call('handoff_chat_prepare');
+  assert.equal(launches, 1);
+  assert.equal(f.counts().creates, 1);
+});
+
+test('an unanswered old run blocks automatic launch without changing the request', async t => {
+  const f = setup(t), pending = path.join(f.policy.queueRoot, 'run-requests', '12345678-1234-1234-1234-123456789abc.json');
+  mkdirSync(path.dirname(pending)); writeFileSync(pending, '{}');
+  const desktop = new HarnessDesktop(path.join(f.root, 'Harness.exe'), f.policy, async () => assert.fail('must not launch'));
+  await assert.rejects(desktop.ensureReady(), errorCode('HARNESS_DESKTOP_UNRESOLVED_REQUEST'));
+  assert.equal(readFileSync(pending, 'utf8'), '{}');
+});
 
 test('task tools register only newly published tasks and preserve the new chat identity across packet revisions', async t => {
   const f = toolSetup(t); f.ledger.publishPacket(f.packet('legacy-task'), null);
@@ -185,14 +218,18 @@ test('completion automatically archives an accepted new chat, while an unaccepte
   assert.equal(f.counts().archives, 1);
 });
 
-test('a newer user turn prevents archive but does not undo completion or resend work', async t => {
+test('a new user turn before completion requires a fresh review and never resends work', async t => {
   const f = toolSetup(t); await f.publish(); const prepared = await f.call('handoff_chat_prepare') as { state: ChatState };
   const output = await f.gptResult(); await f.call('handoff_review', { revision: f.revision(), snapshotId: output.snapshot.id,
     resultId: output.command.resultId, decision: 'accept', reason: 'actual prior version accepted' });
   f.sessions.get(prepared.state.sessionId)!.sequence++;
-  const done = await f.call('handoff_complete', { revision: f.revision(), resultId: output.command.resultId }) as { chatManagement: { status: string; reason: string } };
-  assert.equal(done.chatManagement.status, 'pending'); assert.equal(done.chatManagement.reason, 'CHAT_CHANGED_AFTER_REVIEW');
-  assert.equal(f.ledger.getTask('task-a').stage, 'completed'); assert.equal(f.counts().archives, 0);
+  await assert.rejects(f.call('handoff_complete', { revision: f.revision(), resultId: output.command.resultId }), errorCode('CHAT_CHANGED_AFTER_REVIEW'));
+  assert.equal(f.ledger.getTask('task-a').stage, 'awaiting_review');
+  await f.call('handoff_review', { revision: f.revision(), snapshotId: output.snapshot.id, resultId: output.command.resultId,
+    decision: 'accept', reason: 'Latest user requirements independently checked' });
+  const done = await f.call('handoff_complete', { revision: f.revision(), resultId: output.command.resultId }) as { chatManagement: { status: string } };
+  assert.equal(done.chatManagement.status, 'archived');
+  assert.equal(f.ledger.getTask('task-a').stage, 'completed'); assert.equal(f.counts().archives, 1);
   assert.equal(f.ledger.listCommands('task-a').length, 1); assert(existsSync(f.resources));
 });
 

@@ -1,7 +1,7 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
-        Title="Work Handoff · 转交前选择" Width="420" SizeToContent="Height"
+        Title="Work Handoff · 转交前选择" Width="458" SizeToContent="Height"
         WindowStartupLocation="CenterScreen" WindowStyle="None" ResizeMode="NoResize"
         AllowsTransparency="False" Topmost="True" ShowInTaskbar="True"
         Background="{DynamicResource Bg}" FontFamily="Microsoft YaHei UI" FontSize="13"
@@ -62,19 +62,19 @@
           <TextBlock Text="WORK HANDOFF" Foreground="{DynamicResource Muted}" FontFamily="Segoe UI" FontSize="9" Margin="0,1,0,0"/>
         </StackPanel>
         <Button x:Name="CloseButton" Grid.Column="2" Width="24" Height="24" VerticalAlignment="Top"
-                shell:WindowChrome.IsHitTestVisibleInChrome="True" Focusable="True" TabIndex="2"
-                AutomationProperties.Name="关闭并暂不转交" ToolTip="关闭并暂不转交"
+                shell:WindowChrome.IsHitTestVisibleInChrome="True" Focusable="True" TabIndex="3"
+                AutomationProperties.Name="取消询问" ToolTip="取消询问"
                 Foreground="{DynamicResource Muted}" Background="Transparent" BorderThickness="0" Cursor="Hand">
           <Button.Template><ControlTemplate TargetType="Button"><Border x:Name="ClosePlate" Background="Transparent" CornerRadius="5"><Path Width="9" Height="9" Stroke="{TemplateBinding Foreground}" StrokeThickness="1.4" Data="M 0,0 L 9,9 M 9,0 L 0,9"/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ClosePlate" Property="Background" Value="{DynamicResource Hover}"/></Trigger><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="ClosePlate" Property="BorderBrush" Value="{DynamicResource Accent}"/><Setter TargetName="ClosePlate" Property="BorderThickness" Value="1"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Button.Template>
         </Button>
       </Grid>
-      <TextBlock Text="额度已达预留线，可交给 Harness 继续。" Foreground="{DynamicResource Muted}" FontSize="12" Margin="0,13,0,0"/>
+      <TextBlock Text="额度已达预留线，请选择由谁继续当前任务。" Foreground="{DynamicResource Muted}" FontSize="12" Margin="0,13,0,0"/>
       <Border Background="{DynamicResource Surface}" CornerRadius="7" Padding="10,9" Margin="0,10,0,0">
         <TextBlock x:Name="TaskTitle" Text="当前任务" Foreground="{DynamicResource Text}" FontSize="13"
                    TextWrapping="Wrap" TextTrimming="CharacterEllipsis" LineHeight="19" MaxHeight="38"/>
       </Border>
       <Grid Margin="0,13,0,0">
-        <TextBlock x:Name="Countdown" Text="30 秒后自动转交" Foreground="{DynamicResource Accent}" FontSize="12" AutomationProperties.Name="自动转交倒计时"/>
+        <TextBlock x:Name="Countdown" Text="30 秒后自动转给 DeepSeek" Foreground="{DynamicResource Accent}" FontSize="12" AutomationProperties.Name="自动转交倒计时"/>
         <TextBlock Text="可随时取消" Foreground="{DynamicResource Muted}" FontSize="11" HorizontalAlignment="Right"/>
       </Grid>
       <ProgressBar x:Name="Remaining" Height="3" Margin="0,7,0,0" Minimum="0" Maximum="30000" Value="30000"
@@ -82,10 +82,12 @@
         <ProgressBar.Template><ControlTemplate TargetType="ProgressBar"><Grid x:Name="PART_Track" Background="{TemplateBinding Background}"><Border x:Name="PART_Indicator" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}" CornerRadius="1.5"/></Grid></ControlTemplate></ProgressBar.Template>
       </ProgressBar>
       <Grid Margin="0,16,0,0">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-        <Button x:Name="NoButton" Style="{StaticResource ActionButton}" Content="暂不转交" TabIndex="0" AutomationProperties.Name="暂不转交"/>
-        <Button x:Name="YesButton" Grid.Column="2" Style="{StaticResource ActionButton}" Content="立即转交" TabIndex="1"
-                Background="#2563D9" Foreground="White" BorderBrush="#3978E9" AutomationProperties.Name="立即转交"/>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="1.2*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="1.1*"/></Grid.ColumnDefinitions>
+        <Button x:Name="NoButton" Style="{StaticResource ActionButton}" Content="GPT 继续" TabIndex="0" AutomationProperties.Name="GPT 继续"/>
+        <Button x:Name="YesButton" Grid.Column="2" Style="{StaticResource ActionButton}" Content="转给 DeepSeek" TabIndex="1"
+                Background="#2563D9" Foreground="White" BorderBrush="#3978E9" AutomationProperties.Name="转给 DeepSeek"/>
+        <Button x:Name="GeminiButton" Grid.Column="4" Style="{StaticResource ActionButton}" Content="转给 Gemini" TabIndex="2"
+                Background="#146B59" Foreground="White" BorderBrush="#20846F" AutomationProperties.Name="转给 Gemini"/>
       </Grid>
     </StackPanel>
   </Border>
